@@ -1,0 +1,39 @@
+MIT License
+
+Copyright (c) 2026 aadesousa
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+--------------------------------------------------------------------------------
+
+What this licence covers
+
+It covers only the work of aadesousa in this repository. It gives no rights to:
+
+- the lines in patches/ that belong to the upstream project
+  (https://github.com/Pannoniae/pirates): the unchanged lines around our
+  changes and the lines our changes remove or reword. That project has no
+  licence;
+- the upstream project itself, which setup.sh downloads, and the third-party
+  middleware in it (Gamebryo, Miles, Bink, D3DX, Steamworks and others);
+- the game Sid Meier's Pirates!, and anything made from it, such as the app
+  you build;
+- the other software the build downloads.
+
+PROVENANCE.md says which file is what.

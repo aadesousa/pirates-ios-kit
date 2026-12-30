@@ -1,0 +1,219 @@
+diff --git a/macos/d3d9metal/backend.mm b/macos/d3d9metal/backend.mm
+index 3f246ba..74ca458 100644
+--- a/macos/d3d9metal/backend.mm
++++ b/macos/d3d9metal/backend.mm
+@@ -151,2 +151,15 @@
+     }
++#if defined(PIRATES_IOS)
++    // The game's textures are DXT (BC1 to BC3): from the A17 Pro on. Older phones would need them decoded.
++#if defined(PIRATES_IOS_SIMULATOR)  // tests only: the Simulator never has them, resources.mm has a stand-in
++    if (!d->device.supportsBCTextureCompression) {
++        Log("the Simulator has no DXT textures: they are unpacked (resources.mm)");
++    }
++#else
++    if (!d->device.supportsBCTextureCompression) {
++        SetError(error, errorSize, "this phone's graphics chip cannot read the game's DXT textures (an A17 Pro or newer is needed)");
++        return nullptr;
++    }
++#endif
++#endif
+     d->queue = [d->device newCommandQueue];
+@@ -180,3 +193,5 @@
+     }
++#if !defined(PIRATES_IOS)  // iOS: always synchronised, the property does not exist
+     d->layer.displaySyncEnabled = presentInterval != 0x80000000u;
++#endif
+     d->stripScan = getenv("PIRATES_D3D9METAL_STRIPSCAN") != nullptr;
+@@ -225,3 +240,5 @@
+     bool made = same ? true : CreateBackBuffer(d, width, height, samples);
++#if !defined(PIRATES_IOS)
+     d->layer.displaySyncEnabled = presentInterval != 0x80000000u;
++#endif
+     return made;
+diff --git a/macos/d3d9metal/d3d9_entry.cpp b/macos/d3d9metal/d3d9_entry.cpp
+index 04995d8..4348ee4 100644
+--- a/macos/d3d9metal/d3d9_entry.cpp
++++ b/macos/d3d9metal/d3d9_entry.cpp
+@@ -4,3 +4,5 @@
+ // cube or volume textures.
++#if !defined(PIRATES_IOS)  // the iPhone's one executable has the interface IDs from src/platform/D3DXGuids.cpp
+ #define INITGUID
++#endif
+ #include "direct3d.h"
+diff --git a/macos/d3d9metal/log.cpp b/macos/d3d9metal/log.cpp
+index 33c4c43..81fd783 100644
+--- a/macos/d3d9metal/log.cpp
++++ b/macos/d3d9metal/log.cpp
+@@ -12,2 +12,4 @@
+ 
++#include <sys/stat.h>
++
+ namespace d3d9metal {
+@@ -31,4 +33,7 @@
+             std::string folder = std::string(home) + "/Library/Logs/pirates64";
+-            std::string make = "mkdir -p '" + folder + "'";
+-            if (system(make.c_str()) == 0) {
++            // (No system("mkdir -p"): iOS has no system().)
++            mkdir((std::string(home) + "/Library/Logs").c_str(), 0755);
++            mkdir(folder.c_str(), 0755);
++            struct stat info;
++            if (stat(folder.c_str(), &info) == 0 && S_ISDIR(info.st_mode)) {
+                 path = folder + "/d3d9metal.log";
+diff --git a/macos/d3d9metal/present.mm b/macos/d3d9metal/present.mm
+index f6a0466..93914c1 100644
+--- a/macos/d3d9metal/present.mm
++++ b/macos/d3d9metal/present.mm
+@@ -3,2 +3,9 @@
+ 
++#include <pthread.h>
++
++#if defined(PIRATES_IOS)
++// src/platform/SdlHost.cpp: returns when the app is not in the background, where iOS refuses GPU work.
++void SdlHoldWhileInBackground();
++#endif
++
+ namespace d3d9metal::mtl {
+@@ -26,2 +33,7 @@
+ void PresentBackBuffer(Device* d) {
++#if defined(PIRATES_IOS)
++    if (pthread_main_np() != 0) {
++        SdlHoldWhileInBackground();
++    }
++#endif
+     // Whatever was recorded for the back buffer, and a clear that nothing drew over.
+diff --git a/macos/d3d9metal/resources.mm b/macos/d3d9metal/resources.mm
+index 1989f87..9caa41c 100644
+--- a/macos/d3d9metal/resources.mm
++++ b/macos/d3d9metal/resources.mm
+@@ -4,5 +4,61 @@
+ 
++#if defined(PIRATES_IOS_SIMULATOR)
++#define BCDEC_STATIC
++#define BCDEC_IMPLEMENTATION
++#include "../../linux/d3dx/wine/d3dx9_36/bcdec.h"
++#endif
++
+ namespace d3d9metal::mtl {
+ 
++#if defined(PIRATES_IOS_SIMULATOR)
++// Tests only. The Simulator on an Intel Mac has neither the DXT nor the 16-bit formats, which every phone this app is for
++// has: here such a texture is a 32-bit one, converted on its way in and (the 16-bit ones) out. Not the same: a 565 render
++// target keeps 8 bits per channel and an alpha.
++namespace {
++
++bool StandsIn(PixFmt f) {
++    return f == PixFmt::B5G6R5 || f == PixFmt::BGR5A1 || f == PixFmt::BC1 || f == PixFmt::BC2 || f == PixFmt::BC3;
++}
++
++// The rows as 32-bit pixels; a DXT image comes out in whole blocks.
++std::vector<uint8_t> StandInRows(PixFmt f, const void* rows, unsigned pitch, unsigned width, unsigned height) {
++    const uint8_t* from = (const uint8_t*)rows;
++    if (f == PixFmt::B5G6R5 || f == PixFmt::BGR5A1) {
++        std::vector<uint8_t> out((size_t)width * height * 4);
++        for (unsigned y = 0; y < height; y++) {
++            for (unsigned x = 0; x < width; x++) {
++                unsigned v = ((const uint16_t*)(from + (size_t)y * pitch))[x];
++                uint8_t* to = &out[((size_t)y * width + x) * 4];
++                bool six = f == PixFmt::B5G6R5;
++                unsigned b = v & 31, g = six ? (v >> 5) & 63 : (v >> 5) & 31, r = six ? v >> 11 : (v >> 10) & 31;
++                to[0] = (uint8_t)(b * 255 / 31);
++                to[1] = (uint8_t)(g * 255 / (six ? 63 : 31));
++                to[2] = (uint8_t)(r * 255 / 31);
++                to[3] = six || (v & 0x8000) != 0 ? 255 : 0;
++            }
++        }
++        return out;
++    }
++    unsigned blocksX = (width + 3) / 4, blocksY = (height + 3) / 4, blockBytes = f == PixFmt::BC1 ? 8 : 16;
++    std::vector<uint8_t> out((size_t)blocksX * blocksY * 64);
++    for (unsigned y = 0; y < blocksY; y++) {
++        for (unsigned x = 0; x < blocksX; x++) {
++            const uint8_t* block = from + (size_t)y * pitch + (size_t)x * blockBytes;
++            uint8_t* to = &out[((size_t)y * blocksX * 4 + x) * 16];
++            int toPitch = (int)blocksX * 16;
++            f == PixFmt::BC1 ? bcdec_bc1(block, to, toPitch) : f == PixFmt::BC2 ? bcdec_bc2(block, to, toPitch) : bcdec_bc3(block, to, toPitch);
++        }
++    }
++    return out;
++}
++
++}  // namespace
++#endif
++
+ MTLPixelFormat ToMetalFormat(PixFmt format) {
++#if defined(PIRATES_IOS_SIMULATOR)
++    if (StandsIn(format)) {
++        return format == PixFmt::B5G6R5 || format == PixFmt::BGR5A1 ? MTLPixelFormatBGRA8Unorm : MTLPixelFormatRGBA8Unorm;
++    }
++#endif
+     switch (format) {
+@@ -243,2 +299,13 @@
+     unsigned blockRows = compressed ? (height + 3) / 4 : height;
++#if defined(PIRATES_IOS_SIMULATOR)
++    std::vector<uint8_t> converted;
++    if (StandsIn(t->format)) {
++        converted = StandInRows(t->format, rows, pitch, width, height);
++        blocksX = compressed ? blocksX * 4 : blocksX;
++        blockRows = compressed ? blockRows * 4 : blockRows;
++        blockBytes = 4;
++        rows = converted.data();
++        pitch = blocksX * 4;
++    }
++#endif
+     size_t rowBytes = (size_t)blocksX * blockBytes;
+@@ -302,2 +369,12 @@
+     size_t rows = compressed ? (h + 3) / 4 : h;
++#if defined(PIRATES_IOS_SIMULATOR)
++    if (compressed) {
++        Log("the Simulator cannot read a DXT texture back");
++        return false;
++    }
++    bool standsIn = StandsIn(t->format);
++    if (standsIn) {
++        rowBytes = w * 4;
++    }
++#endif
+     id<MTLBuffer> staging = [d->device newBufferWithLength:rowBytes * rows options:MTLResourceStorageModeShared];
+@@ -316,2 +393,16 @@
+     d->frames.WaitIdle();
++#if defined(PIRATES_IOS_SIMULATOR)
++    for (size_t row = 0; standsIn && row < rows; row++) {
++        const uint8_t* from = (const uint8_t*)staging.contents + row * rowBytes;
++        uint16_t* to = (uint16_t*)((char*)destination + row * pitch);
++        for (size_t x = 0; x < w; x++, from += 4) {
++            unsigned b = (from[0] * 31 + 127) / 255, r = (from[2] * 31 + 127) / 255;
++            to[x] = t->format == PixFmt::B5G6R5 ? (uint16_t)(r << 11 | ((from[1] * 63 + 127) / 255) << 5 | b)
++                                                : (uint16_t)((from[3] >= 128) << 15 | r << 10 | ((from[1] * 31 + 127) / 255) << 5 | b);
++        }
++    }
++    if (standsIn) {
++        return true;
++    }
++#endif
+     for (size_t row = 0; row < rows; row++) {
+diff --git a/macos/tests/msaacheck.mm b/macos/tests/msaacheck.mm
+index e2dda10..c6a87de 100644
+--- a/macos/tests/msaacheck.mm
++++ b/macos/tests/msaacheck.mm
+@@ -485,2 +485,3 @@
+     TestLodBias(0);
++#if !defined(PIRATES_IOS)  // iOS has no second processes: ios/sim-test.sh starts these three runs itself
+     {
+@@ -498,2 +499,3 @@
+     }
++#endif
+ 
+diff --git a/macos/tests/sm1check.cpp b/macos/tests/sm1check.cpp
+index 96bd299..46db2a6 100644
+--- a/macos/tests/sm1check.cpp
++++ b/macos/tests/sm1check.cpp
+@@ -722,4 +722,8 @@
+     else std::printf("== 3. the game's shaders: no game folder given, skipped\n");
++#if defined(PIRATES_IOS_SIMULATOR)
++    std::printf("== 4. B5G6R5 render target: NOT TESTED, the Simulator does not have the format\n");
++#else
+     Test565();
+-    std::printf("\n%d checks, %d failed\n", g_checks, g_failures);
++#endif
++    std::printf("\n%d checks, %d failures\n", g_checks, g_failures);
+     return g_failures ? 1 : 0;

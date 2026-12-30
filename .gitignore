@@ -1,0 +1,10 @@
+# What setup.sh makes: the upstream project with this port in it, and all that is built there.
+/pirates/
+# Never here: the app, the game's files, saved games.
+*.ipa
+*.app/
+*.fpk
+*.FPK
+*.bik
+*.pirates_savegame
+Assets/

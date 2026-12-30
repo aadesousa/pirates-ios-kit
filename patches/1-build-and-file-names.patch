@@ -1,0 +1,151 @@
+diff --git a/linux/CMakeLists.txt b/linux/CMakeLists.txt
+index 4e81ddf..b04d884 100644
+--- a/linux/CMakeLists.txt
++++ b/linux/CMakeLists.txt
+@@ -56,2 +56,12 @@
+ 
++# The iPhone build's file names (tests/pathcheck.cpp): -DPIRATES_ABSOLUTE_PATHS=ON makes this build use them too, to test
++# them here. Build with --target pathcheck and run.
++option(PIRATES_ABSOLUTE_PATHS "give SDL absolute file names only, as the iPhone build must" OFF)
++if(PIRATES_ABSOLUTE_PATHS)
++  target_compile_definitions(winshim PRIVATE PIRATES_ABSOLUTE_PATHS)
++endif()
++add_executable(pathcheck EXCLUDE_FROM_ALL tests/pathcheck.cpp)
++target_link_libraries(pathcheck PRIVATE win_compat winshim -L${DEPS}/lib -lSDL3 -lpthread -ldl)
++set_target_properties(pathcheck PROPERTIES BUILD_RPATH "${DEPS}/lib")
++
+ target_link_libraries(pirates64 PRIVATE win_compat
+diff --git a/linux/d3dx/CMakeLists.txt b/linux/d3dx/CMakeLists.txt
+index 6d77896..b34f67b 100644
+--- a/linux/d3dx/CMakeLists.txt
++++ b/linux/d3dx/CMakeLists.txt
+@@ -8,4 +8,9 @@
+ # plus PiratesFopen() from winshim (linux/compat/pirates_crt.h) and the IDirect3D* objects passed in.
+-find_package(FLEX REQUIRED)
+-find_package(BISON REQUIRED)
++# PIRATES_ASMSHADER_DIR: a folder with asmshader.tab.c, asmshader.tab.h and asmshader.yy.c made elsewhere, for a machine
++# without bison 3 (the iOS build: ios/prepare.sh makes them on Linux). Empty: made here.
++set(PIRATES_ASMSHADER_DIR "" CACHE PATH "ready-made output of bison and flex for asmshader.y and asmshader.l")
++if(NOT PIRATES_ASMSHADER_DIR)
++  find_package(FLEX REQUIRED)
++  find_package(BISON REQUIRED)
++endif()
+ 
+@@ -16,6 +21,11 @@
+ # The asmshader_ prefix comes from the .y and .l files themselves.
+-bison_target(d3dx_asmshader_parser ${D3DX_WINE}/d3dcompiler_43/asmshader.y ${D3DX_GEN}/asmshader.tab.c
+-  DEFINES_FILE ${D3DX_GEN}/asmshader.tab.h)
+-flex_target(d3dx_asmshader_lexer ${D3DX_WINE}/d3dcompiler_43/asmshader.l ${D3DX_GEN}/asmshader.yy.c)
+-add_flex_bison_dependency(d3dx_asmshader_lexer d3dx_asmshader_parser)
++if(PIRATES_ASMSHADER_DIR)
++  set(BISON_d3dx_asmshader_parser_OUTPUTS ${PIRATES_ASMSHADER_DIR}/asmshader.tab.c)
++  set(FLEX_d3dx_asmshader_lexer_OUTPUTS ${PIRATES_ASMSHADER_DIR}/asmshader.yy.c)
++else()
++  bison_target(d3dx_asmshader_parser ${D3DX_WINE}/d3dcompiler_43/asmshader.y ${D3DX_GEN}/asmshader.tab.c
++    DEFINES_FILE ${D3DX_GEN}/asmshader.tab.h)
++  flex_target(d3dx_asmshader_lexer ${D3DX_WINE}/d3dcompiler_43/asmshader.l ${D3DX_GEN}/asmshader.yy.c)
++  add_flex_bison_dependency(d3dx_asmshader_lexer d3dx_asmshader_parser)
++endif()
+ 
+@@ -55,5 +65,12 @@
+   set(D3DX_VKD3D_EXPORTS ${D3DX_GEN}/vkd3d_shader.exports)
++  set(D3DX_VKD3D_SDK)
++  if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
++    set(D3DX_VKD3D_SDK -DSDK=iphoneos)
++    if(CMAKE_OSX_SYSROOT MATCHES "[Ss]imulator")
++      set(D3DX_VKD3D_SDK -DSDK=iphonesimulator)
++    endif()
++  endif()
+   add_custom_command(OUTPUT ${D3DX_VKD3D_OBJECT}
+     COMMAND ${CMAKE_COMMAND} -DARCHIVE=${D3DX_VKD3D_ARCHIVE} -DOUT=${D3DX_VKD3D_OBJECT}
+-            -DEXPORTS=${D3DX_VKD3D_EXPORTS} -DARCH=${CMAKE_OSX_ARCHITECTURES} -DMIN=${CMAKE_OSX_DEPLOYMENT_TARGET}
++            -DEXPORTS=${D3DX_VKD3D_EXPORTS} ${D3DX_VKD3D_SDK} -DARCH=${CMAKE_OSX_ARCHITECTURES} -DMIN=${CMAKE_OSX_DEPLOYMENT_TARGET}
+             -P ${CMAKE_CURRENT_SOURCE_DIR}/link_vkd3d_macos.cmake
+@@ -73,3 +90,3 @@
+ set_source_files_properties(${D3DX_VKD3D_OBJECT} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+-if(APPLE AND NOT EXISTS ${D3DX_VKD3D_ARCHIVE})
++if(APPLE AND NOT TARGET vkd3d_shader AND NOT EXISTS ${D3DX_VKD3D_ARCHIVE})
+   message(WARNING "${D3DX_VKD3D_ARCHIVE} does not exist: libd3dx is built without vkd3d-shader (the link will lack vkd3d_shader_*)")
+@@ -91,2 +108,3 @@
+   ${CMAKE_CURRENT_SOURCE_DIR}/port
++  ${PIRATES_ASMSHADER_DIR}
+   ${D3DX_GEN})
+diff --git a/linux/d3dx/link_vkd3d_macos.cmake b/linux/d3dx/link_vkd3d_macos.cmake
+index 94e53a9..d7282b8 100644
+--- a/linux/d3dx/link_vkd3d_macos.cmake
++++ b/linux/d3dx/link_vkd3d_macos.cmake
+@@ -2,5 +2,13 @@
+ # "gcc -r" and "objcopy --keep-global-symbol" do in linux/d3dx/CMakeLists.txt).
++# iOS: the same with -DSDK=iphoneos (or iphonesimulator) and MIN the iOS version.
+ #   cmake -DARCHIVE=<libvkd3d-shader.a> -DOUT=<object> -DEXPORTS=<scratch file> -DARCH=<arm64> -DMIN=<12.0> -P link_vkd3d_macos.cmake
+ # (clang drives ld64 here so that the platform version is passed.)
+-execute_process(COMMAND xcrun clang -arch ${ARCH} -mmacosx-version-min=${MIN} -nostdlib -r -Wl,-all_load ${ARCHIVE}
++if(SDK STREQUAL "iphoneos")
++  set(driver xcrun -sdk iphoneos clang -arch ${ARCH} -miphoneos-version-min=${MIN})
++elseif(SDK STREQUAL "iphonesimulator")
++  set(driver xcrun -sdk iphonesimulator clang -arch ${ARCH} -mios-simulator-version-min=${MIN})
++else()
++  set(driver xcrun clang -arch ${ARCH} -mmacosx-version-min=${MIN})
++endif()
++execute_process(COMMAND ${driver} -nostdlib -r -Wl,-all_load ${ARCHIVE}
+                 -o ${OUT}.tmp.o RESULT_VARIABLE result)
+diff --git a/linux/winshim/crt.cpp b/linux/winshim/crt.cpp
+index 7a714ed..8b93228 100644
+--- a/linux/winshim/crt.cpp
++++ b/linux/winshim/crt.cpp
+@@ -36,2 +36,18 @@
+ 
++// PIRATES_ABSOLUTE_PATHS (the iOS build; tests/pathcheck.cpp on Linux): SDL on iOS takes a relative name in its own
++// preferences folder and not in the current directory, for listing, creating and deleting without any fallback. So no
++// relative name reaches it: UnixPath's results all start at the root.
++static std::string Rooted(const std::string& path) {
++#if defined(PIRATES_ABSOLUTE_PATHS)
++    if (!path.empty() && path[0] != '/') {
++        char current[4096];
++        if (getcwd(current, sizeof(current)) != NULL) {
++            std::string folder = current;
++            return (folder == "/" ? folder : folder + "/") + path;
++        }
++    }
++#endif
++    return path;
++}
++
+ static bool PathExists(const std::string& path) {
+@@ -80,3 +96,4 @@
+ // When such a name (relative, or under the game folder) is not on disk, the bundle's copy is used, read where it is.
+-// Outside a bundle (the dev build) there is no ../Resources/pirates64_assets and nothing changes.
++// Outside a bundle (the dev build) there is no ../Resources/pirates64_assets and nothing changes. An iOS bundle is
++// flat: they are beside the executable.
+ static bool BundleResource(const std::string& path, std::string* resource) {
+@@ -85,3 +102,7 @@
+         size_t slash = exe.find_last_of('/');
++#if defined(PIRATES_IOS)
++        std::string folder = slash == std::string::npos ? "" : exe.substr(0, slash);
++#else
+         std::string folder = slash == std::string::npos ? "" : exe.substr(0, slash) + "/../Resources";
++#endif
+         return PathExists(folder + "/pirates64_assets") ? folder : std::string();
+@@ -117,2 +138,3 @@
+     }
++    path = Rooted(path);
+     if (path.empty() || PathExists(path)) {
+@@ -269,3 +291,3 @@
+     size_t slash = path.rfind('/');
+-    *directory = slash == std::string::npos ? "." : UnixPath(path.substr(0, slash + 1).c_str());
++    *directory = slash == std::string::npos ? Rooted(".") : UnixPath(path.substr(0, slash + 1).c_str());
+     std::string pattern = slash == std::string::npos ? path : path.substr(slash + 1);
+diff --git a/linux/winshim/main.cpp b/linux/winshim/main.cpp
+index d4225b0..f624935 100644
+--- a/linux/winshim/main.cpp
++++ b/linux/winshim/main.cpp
+@@ -218,3 +218,9 @@
+ 
++#if defined(PIRATES_IOS)
++// The program's main is the start screen's (ios/shell.mm), which calls this when the player presses Start. It has set
++// PIRATES_GAME_DIR, so the folder dialog above (iOS has none in SDL) is never reached.
++extern "C" int PiratesMain(int argc, char** argv) {
++#else
+ int main(int argc, char** argv) {
++#endif
+ #if defined(__linux__) && defined(__x86_64__)

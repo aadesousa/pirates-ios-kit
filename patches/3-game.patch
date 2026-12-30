@@ -1,0 +1,523 @@
+diff --git a/src/core/FileStream.cpp b/src/core/FileStream.cpp
+index 3f44138..4bd3df4 100644
+--- a/src/core/FileStream.cpp
++++ b/src/core/FileStream.cpp
+@@ -277,2 +277,7 @@
+             }
++#if defined(PIRATES_IOS)
++            // Always the same: the game folder is the app's Documents or a folder in it, and saves must not vanish
++            // when that is renamed. The original's own name, so that a PC's saves folder can be copied in.
++            gameFolder = "Sid Meier's Pirates!";
++#endif
+             gameFolder.AppendChar('\\');
+diff --git a/src/game/SaveGame.cpp b/src/game/SaveGame.cpp
+index ddec7f8..2711b22 100644
+--- a/src/game/SaveGame.cpp
++++ b/src/game/SaveGame.cpp
+@@ -2,2 +2,3 @@
+ 
++#include <stdio.h>
+ #include <string.h>
+@@ -14,2 +15,6 @@
+ #include "game/ShipSpawn.h"
++#if defined(PIRATES_IOS)
++#include "menu/PauseMenu.h"
++#include "platform/SdlHost.h"
++#endif
+ #include "platform/MovieAndGamepad.h"
+@@ -476,2 +481,26 @@
+ 
++#if defined(PIRATES_IOS)
++const char g_leavingSaveName[] = "leaving";
++
++void SaveOnLeaving(bool atSea) {
++    bool inPauseMenu = g_pPauseMenu != NULL && g_pPauseMenu->m_open && g_pPauseMenu->m_filesEnabled;
++    if (!g_bIronManSailing || g_bIronManCareer || g_bQuitting || !(atSea || inPauseMenu) || !SdlTakeLeaveSave()) {
++        return;
++    }
++    // Whatever reads the input may have its text in the buffer that the save writes its description with.
++    static char s_savedText[sizeof(g_strBuffer)];
++    memcpy(s_savedText, g_strBuffer, sizeof(g_strBuffer));
++    // The game is paused by now, by the loss of the focus or the pause menu. The save is not: loaded from the main menu
++    // it would stand still until Start is pressed.
++    unsigned int paused = g_gameFlags & GF_Paused;
++    g_gameFlags &= ~GF_Paused;
++    char name[sizeof(g_leavingSaveName)];
++    memcpy(name, g_leavingSaveName, sizeof(name));
++    bool saved = SaveGame(name, NULL, false);
++    g_gameFlags |= paused;
++    memcpy(g_strBuffer, s_savedText, sizeof(g_strBuffer));
++    fprintf(stderr, "[app] saved as \"%s\": %s\n", g_leavingSaveName, saved ? "yes" : "FAILED");
++}
++#endif
++
+ // With bHeaderOnly, reads the description into g_strBuffer and the position, and leaves the game alone. A full load
+diff --git a/src/game/SaveGame.h b/src/game/SaveGame.h
+index ef07b43..9669cff 100644
+--- a/src/game/SaveGame.h
++++ b/src/game/SaveGame.h
+@@ -42,2 +42,11 @@
+ 
++#if defined(PIRATES_IOS)
++extern const char g_leavingSaveName[];  // "leaving": the load page lists it above the Iron-man careers' saves
++// For the input's reader: when the app is being left (iOS may end it in the background), makes the save
++// g_leavingSaveName, where the options page's Quit would save the game as it stands: atSea (the read is the sailing
++// loop's own, or a pause box over it) or in the pause menu opened from there. Not in a town or a fight ("arrival" and
++// "battle" were written on the way in), at a question at sea (what it asks is half done) or in an Iron-man career.
++void SaveOnLeaving(bool atSea);
++#endif
++
+ #endif
+diff --git a/src/input/Input.cpp b/src/input/Input.cpp
+index f6af425..4f5be4e 100644
+--- a/src/input/Input.cpp
++++ b/src/input/Input.cpp
+@@ -27,2 +27,5 @@
+ #include "game/GameGlobals.h"
++#if defined(PIRATES_IOS)
++#include "game/SaveGame.h"
++#endif
+ #include "pedia/Pedia.h"
+@@ -1817,2 +1820,8 @@
+ int GetRawInput(const char* inputType) {
++#if defined(PIRATES_IOS)
++    // Only the sailing loop reads "Sail"; the two boxes below read for themselves inside its read (SaveOnLeaving).
++    static bool s_bBoxOverSailing;
++    const bool sailRead = inputType != NULL && IsInputType(inputType, "Sail");
++    s_bBoxOverSailing |= sailRead;
++#endif
+ #ifdef PIRATES_MODERN
+@@ -1820,2 +1829,8 @@
+     RunGamepadDisconnectPause();
++#if defined(PIRATES_IOS)
++    RunReturnPause(inputType);
++    if (sailRead) {
++        s_bBoxOverSailing = false;
++    }
++#endif
+ #endif
+@@ -1864,2 +1879,5 @@
+         }
++#if defined(PIRATES_IOS)
++        SaveOnLeaving(sailRead || s_bBoxOverSailing);
++#endif
+ #ifdef PIRATES_MODERN
+diff --git a/src/menu/LoadSaveMenu.cpp b/src/menu/LoadSaveMenu.cpp
+index 92eede6..7ab3e1e 100644
+--- a/src/menu/LoadSaveMenu.cpp
++++ b/src/menu/LoadSaveMenu.cpp
+@@ -11,2 +11,3 @@
+ #include "audio/GameAudio.h"
++#include "core/FileStream.h"
+ #include "core/String.h"
+@@ -65,2 +66,18 @@
+ 
++#if defined(PIRATES_IOS)
++// The save made as the app was left (SaveOnLeaving) has no slot in the game's own text: it is the first of the
++// Iron-man lines, which show any save by its name.
++static void AddLeavingSave()
++{
++    String path;
++    path = GetSaveFilePath(g_leavingSaveName);
++    if (DoesPathExist(path.m_chars)) {
++        IronManSaveEntry entry;
++        entry.name = g_leavingSaveName;
++        entry.time = FILETIME();
++        s_ironManSaves.insert(s_ironManSaves.begin(), entry);
++    }
++}
++#endif
++
+ // Finds the Iron-man saves in the save folder ("ironman_*.pirates_savegame", game/Challenge.h).
+@@ -79,2 +96,5 @@
+     if (search == INVALID_HANDLE_VALUE) {
++#if defined(PIRATES_IOS)
++        AddLeavingSave();
++#endif
+         return;
+@@ -106,2 +126,5 @@
+                      });
++#if defined(PIRATES_IOS)
++    AddLeavingSave();
++#endif
+ }
+diff --git a/src/menu/MainMenu.cpp b/src/menu/MainMenu.cpp
+index 48f4b0f..f2df0cc 100644
+--- a/src/menu/MainMenu.cpp
++++ b/src/menu/MainMenu.cpp
+@@ -58,3 +58,8 @@
+ static signed char s_mainMenuActions[MAIN_MENU_CHOICE_COUNT] = {
++#if defined(PIRATES_IOS)
++    // No website line: it would leave the game for Safari.
++    MMA_NewCareer, MMA_LoadGame, MMA_Options, MMA_HallOfChampions, MMA_Credits, MMA_Quit,
++#else
+     MMA_NewCareer, MMA_LoadGame, MMA_Options, MMA_FiraxisWebsite, MMA_HallOfChampions, MMA_Credits, MMA_Quit,
++#endif
+ };
+@@ -143,4 +148,9 @@
+             LoadMenuFonts();
++#if defined(PIRATES_IOS)
++            g_textFormatter.SetText("\n Play Sid Meier's Pirates!\n Load A Game\n Change Your System Options\n Visit The "
++                              "Hall Of Champions\n View Credits\n Quit\n");
++#else
+             g_textFormatter.SetText("\n Play Sid Meier's Pirates!\n Load A Game\n Change Your System Options\n Visit The "
+                               "Firaxis Website\n Visit The Hall Of Champions\n View Credits\n Quit\n");
++#endif
+             int width = (int)MeasureTextScaled(NULL, g_strBuffer);
+diff --git a/src/menu/OptionsMenu.cpp b/src/menu/OptionsMenu.cpp
+index 2a4d8d4..b2f0271 100644
+--- a/src/menu/OptionsMenu.cpp
++++ b/src/menu/OptionsMenu.cpp
+@@ -184,4 +184,16 @@
+ #ifdef PIRATES_MODERN
++#if defined(PIRATES_IOS)
++    // One full screen at its own size, no mouse and no keyboard: nothing to choose.
++    case OPT_Monitor:
++    case OPT_Resolution:
++    case OPT_WindowMode:
++    case OPT_ClipCursor:
++    case OPT_ControlScheme:
++    case OPT_SteamKeyboard:
++    case OPT_Gamma:
++        return false;
++#else
+     case OPT_Monitor:
+         return s_monitorCount > 1;
++#endif
+ #if defined(PIRATES_LINUX) || defined(PIRATES_MACOS)
+diff --git a/src/menu/PauseMenu.cpp b/src/menu/PauseMenu.cpp
+index 05564fb..1628f3d 100644
+--- a/src/menu/PauseMenu.cpp
++++ b/src/menu/PauseMenu.cpp
+@@ -255,2 +255,5 @@
+     m_playerEnabled = playerEnabled;
++#if defined(PIRATES_IOS)
++    m_filesEnabled = filesEnabled;
++#endif
+     if (pauseAudio) {
+diff --git a/src/menu/PauseMenu.h b/src/menu/PauseMenu.h
+index 9d61f70..2df99c2 100644
+--- a/src/menu/PauseMenu.h
++++ b/src/menu/PauseMenu.h
+@@ -121,2 +121,5 @@
+     bool m_playerEnabled;        // Open's playerEnabled
++#if defined(PIRATES_IOS)
++    bool m_filesEnabled;         // Open's filesEnabled: the sailing loop opened the menu (SaveOnLeaving)
++#endif
+ };
+diff --git a/src/platform/Gamepad.cpp b/src/platform/Gamepad.cpp
+index 068854a..e3dcfb6 100644
+--- a/src/platform/Gamepad.cpp
++++ b/src/platform/Gamepad.cpp
+@@ -34,2 +34,5 @@
+ #include "ui/MessageBox.h"
++#if defined(PIRATES_IOS)
++extern "C" void PiratesHapticsRumble(float strong, float light);  // ios/haptics.mm
++#endif
+ #endif
+@@ -153,3 +156,7 @@
+ // mouse moved since the pad's last press, which gives it the pointer and the selection (IsLastInputGamepad).
++#if defined(PIRATES_IOS)
++static bool s_bLastInputFromPad = true;  // the phone is played with a controller: its prompts from the first frame
++#else
+ static bool s_bLastInputFromPad;
++#endif
+ static int s_lastInputPort = -1;
+@@ -163,2 +170,5 @@
+ static bool s_bDisconnectPauseUp;
++#if defined(PIRATES_IOS)
++static bool s_bReturnPending;  // RunReturnPause
++#endif
+ // The thumbs past this fraction of their travel read as full (the inner dead zone is s_gamepadThumbDeadZone), so a
+@@ -902,2 +912,7 @@
+             }
++#if defined(PIRATES_IOS)
++            // The phone itself: the Backbone and most clip-on controllers have no motors (ios/haptics.mm).
++            PiratesHapticsRumble(pad.feedback.rumble.leftMotorSpeed / 65535.0f * strength / GAMEPAD_RUMBLE_STRENGTH_MAX,
++                                 pad.feedback.rumble.rightMotorSpeed / 65535.0f * strength / GAMEPAD_RUMBLE_STRENGTH_MAX);
++#endif
+             SDL_RumbleGamepad(
+@@ -1072,2 +1087,4 @@
+ 
++static void ShowInputPause(const char* message);
++
+ void RunGamepadDisconnectPause() {
+@@ -1078,2 +1095,40 @@
+     s_bDisconnectPending = false;
++#if defined(PIRATES_IOS)
++    s_bReturnPending = false;
++    ShowInputPause("The controller has been disconnected.\n\nReconnect it and press <A> to carry on.\n");
++#else
++    ShowInputPause("The controller has been disconnected.\n\nReconnect it and press <A> to carry on with the "
++                   "controller, or press Enter to carry on with the keyboard and mouse.\n");
++#endif
++}
++
++#if defined(PIRATES_IOS)
++void RequestReturnPause() {
++    s_bReturnPending = true;
++}
++
++void RunReturnPause(const char* inputType) {
++    if (!s_bReturnPending || !g_app.m_bActive || inputType == NULL) {
++        return;
++    }
++    static const char* const s_actionTypes[] = {"Sail", "Battle", "Fight", "Duel", "Sneak"};
++    bool action = false;
++    for (const char* type : s_actionTypes) {
++        action |= _stricmp(inputType, type) == 0;
++    }
++    if (!action) {
++        s_bReturnPending = false;
++        return;
++    }
++    if (s_bDisconnectPauseUp || g_bQuitting || g_spInterfaceRoot == NULL || g_pPauseMenu == NULL
++        || g_bMovieHasMoreFrames) {
++        return;
++    }
++    s_bReturnPending = false;
++    ShowInputPause("Welcome back.\n\nPress <A> to carry on.\n");
++}
++#endif
++
++// A box over whatever is being played, until a button closes it.
++static void ShowInputPause(const char* message) {
+     s_bDisconnectPauseUp = true;
+@@ -1094,4 +1149,3 @@
+     }
+-    g_textFormatter.SetText("The controller has been disconnected.\n\nReconnect it and press <A> to carry on with the "
+-                            "controller, or press Enter to carry on with the keyboard and mouse.\n");
++    g_textFormatter.SetText(message);
+     WordWrap(48, 0);
+diff --git a/src/platform/Gamepad.h b/src/platform/Gamepad.h
+index 76ff7d0..b9c970c 100644
+--- a/src/platform/Gamepad.h
++++ b/src/platform/Gamepad.h
+@@ -122,2 +122,9 @@
+ void RunGamepadDisconnectPause();
++#if defined(PIRATES_IOS)
++// The app was left in the middle of the action (RequestReturnPause, from PiratesApp::OnDeactivate): back in front, the
++// next read of an action scene's input (not a menu's, nor the dance's, which goes with its music) opens a box that the
++// player closes when ready, instead of the duel going on at once.
++void RequestReturnPause();
++void RunReturnPause(const char* inputType);
++#endif
+ #endif
+diff --git a/src/platform/SdlHost.cpp b/src/platform/SdlHost.cpp
+index ab59919..7e21cf6 100644
+--- a/src/platform/SdlHost.cpp
++++ b/src/platform/SdlHost.cpp
+@@ -14,3 +14,3 @@
+ 
+-#if defined(PIRATES_MACOS)
++#if defined(PIRATES_MACOS) && !defined(PIRATES_IOS)
+ extern "C" void PiratesMacFreeCmdW(void);
+@@ -452,2 +452,74 @@
+ 
++#if defined(PIRATES_IOS)
++// ---- The iPhone's own events
++// iOS tells these inside SDL_PumpEvents and suspends the app soon after, so they are watched for, not read from the
++// queue. Being left: WILL_ENTER_BACKGROUND (also for a call or the control centre; the focus goes too, which pauses
++// the game), then DID_ENTER_BACKGROUND, from which on nothing may be drawn.
++static SDL_AtomicInt s_inBackground;
++static Uint64 s_leaveSaveUntil;  // SDL_GetTicks; 0 when no save is wanted
++static const Uint64 LEAVE_SAVE_MS = 3000;
++
++static bool SDLCALL WatchAppEvents(void*, SDL_Event* event) {
++    switch (event->type) {
++    case SDL_EVENT_WILL_ENTER_BACKGROUND:
++        s_leaveSaveUntil = SDL_GetTicks() + LEAVE_SAVE_MS;
++        fprintf(stderr, "[app] no longer in front\n");
++        break;
++    case SDL_EVENT_DID_ENTER_BACKGROUND:
++        SDL_SetAtomicInt(&s_inBackground, 1);
++        if (s_leaveSaveUntil != 0) {
++            s_leaveSaveUntil = 0;
++            fprintf(stderr, "[app] left without a \"leaving\" save: only at sea or ashore, or in the pause menu there, "
++                            "and not in an Iron-man career\n");
++        }
++        fprintf(stderr, "[app] in the background: drawing stops\n");
++        break;
++    case SDL_EVENT_WILL_ENTER_FOREGROUND:
++        SDL_SetAtomicInt(&s_inBackground, 0);
++        break;
++    case SDL_EVENT_DID_ENTER_FOREGROUND:
++        // Coming back clears a save that was not made: it would be made after the return.
++        SDL_SetAtomicInt(&s_inBackground, 0);
++        s_leaveSaveUntil = 0;
++        fprintf(stderr, "[app] in front\n");
++        break;
++    case SDL_EVENT_LOW_MEMORY:
++        fprintf(stderr, "[app] iOS warns that memory is short\n");
++        break;
++    case SDL_EVENT_TERMINATING:
++        fprintf(stderr, "[app] iOS ends the app\n");
++        break;
++    default:
++        break;
++    }
++    return true;
++}
++
++void SdlHoldWhileInBackground() {
++    while (SDL_GetAtomicInt(&s_inBackground) != 0) {
++        SDL_PumpEvents();
++        SDL_Delay(20);
++    }
++}
++
++bool SdlTakeLeaveSave() {
++    bool wanted = s_leaveSaveUntil != 0 && SDL_GetTicks() < s_leaveSaveUntil;
++    s_leaveSaveUntil = 0;
++    return wanted;
++}
++
++float SdlGetSafeInsetShare() {
++    int width = 0;
++    SDL_Rect safe;
++    if (s_window == NULL || !SDL_GetWindowSize(s_window, &width, NULL) || width <= 0 ||
++        !SDL_GetWindowSafeArea(s_window, &safe)) {
++        return 0.0f;
++    }
++    int left = safe.x;
++    int right = width - (safe.x + safe.w);
++    float share = (float)(left > right ? left : right) / (float)width;
++    return share < 0.0f ? 0.0f : share > 0.25f ? 0.25f : share;
++}
++#endif
++
+ // Takes what SDL has: everything but controllers coming and going, which platform/Gamepad.cpp takes for itself
+@@ -456,2 +528,5 @@
+     SDL_PumpEvents();
++#if defined(PIRATES_IOS)
++    SdlHoldWhileInBackground();
++#endif
+     SDL_Event event;
+@@ -694,2 +769,8 @@
+     // mouse are in pixels (the drawable, which the swap chain takes the size of).
++#if defined(PIRATES_IOS)
++    // A scripted run (HeadlessScript.h) asks for a hidden window, which never has the focus: leaving the app and coming
++    // back could not be tried with one. The phone's only window is never in anybody's way.
++    hidden = false;
++    flags &= ~(SDL_WindowFlags)SDL_WINDOW_HIDDEN;
++#endif
+     flags |= SDL_WINDOW_HIGH_PIXEL_DENSITY;
+@@ -701,3 +782,6 @@
+     }
+-#if defined(PIRATES_MACOS)
++#if defined(PIRATES_IOS)
++    static const bool s_watching = SDL_AddEventWatch(WatchAppEvents, NULL);
++    (void)s_watching;
++#elif defined(PIRATES_MACOS)
+     // SDL's Cocoa menu exists by now (SDL_Init video); Cmd+W is the game's Ctrl+W, not Close (macos/CocoaMenu.mm).
+@@ -745,2 +829,8 @@
+     }
++#if defined(PIRATES_IOS)
++    // Names are written with the controller's letter grid (ui/NamePicker.cpp). SDL_StartTextInput would open the iOS
++    // keyboard over it whatever SDL_HINT_ENABLE_SCREEN_KEYBOARD says (its text field becomes the first responder).
++    // A real keyboard still types: outside a text input the characters come from the keys (TypedCharacter).
++    return;
++#endif
+     // Read by SDL at each SDL_StartTextInput (and SDL_StopTextInput), ahead of Steam's own hint.
+@@ -762,2 +852,5 @@
+     }
++#if defined(PIRATES_IOS)
++    return;  // never started (SdlBeginTextEntry)
++#endif
+     SDL_StopTextInput(s_window);
+@@ -856,2 +949,21 @@
+     }
++#if defined(PIRATES_IOS)
++    // Asked once, at the start (the back buffer keeps this size). An app opened with the phone upright may have its
++    // first layout upright too, although it only allows landscape: wait for the turn.
++    for (int i = 0; i < 200; ++i) {
++        SDL_PumpEvents();
++        if (SDL_GetWindowSizeInPixels(s_window, width, height) && *width > *height) {
++            break;
++        }
++        SDL_Delay(10);
++    }
++    if (*width < *height) {
++        fprintf(stderr, "[app] the window is still upright (%d x %d): taken as landscape\n", *width, *height);
++        int upright = *width;
++        *width = *height;
++        *height = upright;
++    }
++    fprintf(stderr, "[app] window %d x %d pixels, side inset %.3f\n", *width, *height, SdlGetSafeInsetShare());
++    return *width > 0 && *height > 0;
++#endif
+     SDL_Rect bounds;
+diff --git a/src/platform/SdlHost.h b/src/platform/SdlHost.h
+index 203224f..3759e2e 100644
+--- a/src/platform/SdlHost.h
++++ b/src/platform/SdlHost.h
+@@ -133,2 +133,13 @@
+ 
++#if defined(PIRATES_IOS)
++// ---- The iPhone (ios/)
++// Returns at once in front; in the background only when the app is in front again. iOS refuses GPU work there, so the
++// events' reader and Present (macos/d3d9metal/present.mm) both ask.
++void SdlHoldWhileInBackground();
++// The app is being left (once each time, and only within a few seconds of it): a moment to save.
++bool SdlTakeLeaveSave();
++// The share of the window's width on each side that the Dynamic Island and the round corners take (0 to 0.25).
++float SdlGetSafeInsetShare();
++#endif
++
+ #endif  // PIRATES_LINUX or PIRATES_MACOS
+diff --git a/src/platform/WinMain.cpp b/src/platform/WinMain.cpp
+index 310d3f4..ef59b17 100644
+--- a/src/platform/WinMain.cpp
++++ b/src/platform/WinMain.cpp
+@@ -1721,2 +1721,7 @@
+     g_bPausedBeforeDeactivate = (g_gameFlags & GF_Paused) != 0;
++#if defined(PIRATES_IOS)
++    if (!g_bPausedBeforeDeactivate) {
++        RequestReturnPause();
++    }
++#endif
+     g_gameFlags |= GF_Paused;
+@@ -1754,2 +1759,8 @@
+ #if defined(PIRATES_LINUX) || defined(PIRATES_MACOS)
++#if defined(PIRATES_IOS)
++        // (The start screen has looked already: this is for a file that went away since.)
++        SdlMessageBox("The game's files are not in this app's folder any more.\n\nCopy the Assets folder of your own Sid "
++                      "Meier's Pirates! into it again with Files or the Finder, then open the app.",
++                      "Sid Meier's Pirates!", MB_OK | MB_ICONERROR);
++#else
+         SdlMessageBox(
+@@ -1759,2 +1770,3 @@
+                     "Sid Meier's Pirates!", MB_OK | MB_ICONERROR);
++#endif
+ #else
+@@ -1782,2 +1794,11 @@
+     LoadConfigFile(CONFIG_FILE_NAME);
++#if defined(PIRATES_IOS)
++    // One screen and no window: borderless is the mode whose back buffer follows the screen's real pixels, whatever a
++    // Config.ini copied from a PC says.
++    g_windowMode = WMODE_Borderless;
++    g_windowModeSetting = WMODE_Borderless;
++    g_bFullscreen = true;
++    // Nor may it turn the controllers off: there is nothing else to play with, and no option that turns them on again.
++    g_bGamepadEnabled = true;
++#endif
+ #ifdef PIRATES_MODERN
+diff --git a/src/render/Widescreen.cpp b/src/render/Widescreen.cpp
+index 0ad3eea..d0467fc 100644
+--- a/src/render/Widescreen.cpp
++++ b/src/render/Widescreen.cpp
+@@ -5,2 +5,5 @@
+ #include "game/GameGlobals.h"
++#if defined(PIRATES_IOS)
++#include "platform/SdlHost.h"
++#endif
+ #include "render/GameCamera.h"
+@@ -168,2 +171,8 @@
+         GetHudScreenRect(x, y, width, height);
++#if defined(PIRATES_IOS)
++        // Clear of the Dynamic Island and the round corners.
++        int inset = (int)(*width * SdlGetSafeInsetShare());
++        *x += inset;
++        *width -= 2 * inset;
++#endif
+         return;
